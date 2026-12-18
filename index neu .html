@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Wetter">
+<meta name="theme-color" content="#0b0f17">
+<title>Wetter</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#0b0f17;--card:#141b27;--text:#e8edf5;--dim:#8794a8;--acc:#ffb703;--rain:#5aa9ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 14px 40px}
+.tabs{display:flex;gap:8px;margin:14px 0;overflow-x:auto;padding-bottom:2px}
+.tabs button{flex:0 0 auto;padding:10px 16px;border:0;border-radius:12px;background:var(--card);color:var(--dim);font-size:16px;white-space:nowrap}
+.tabs button.on{background:var(--acc);color:#241500;font-weight:600}
+.search input{width:100%;padding:12px;border-radius:10px;border:1px solid #2a3547;background:#0e1522;color:var(--text);font-size:16px}
+.hit{padding:12px 4px;border-bottom:1px solid #1e2837;cursor:pointer}
+.link{background:none;border:0;color:var(--acc);font-size:14px;padding:4px 0 10px}
+.hero{position:relative;overflow:hidden;border-radius:18px;background:linear-gradient(160deg,#16233a,#0e1522);padding:22px;margin-bottom:12px}
+.hero canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.hero>*{position:relative}
+.temp{font-size:64px;font-weight:200;margin:0}
+.sub{color:var(--dim);margin:4px 0}
+.card{background:var(--card);border-radius:16px;padding:14px;margin-bottom:12px}
+.card h2{font-size:14px;font-weight:600;color:var(--dim);margin:0 0 10px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #1e2837}
+.row:last-child{border:0}
+.step{width:34px;height:34px;border:0;border-radius:10px;background:#1e2837;color:var(--text);font-size:18px}
+select{width:100%;padding:10px;border-radius:10px;border:1px solid #2a3547;background:#0e1522;color:var(--text);font-size:16px;margin:8px 0}
+.hours{display:flex;gap:14px;overflow-x:auto;padding-bottom:4px}
+.hours div{text-align:center;min-width:48px;font-size:14px}
+#map{height:260px;border-radius:12px}
+.warn{background:#3a1d1d;border-left:4px solid #ff5a5a}
+.big{font-size:34px;font-weight:300}
+details summary{cursor:pointer;color:var(--acc);padding:8px 0;list-style:none}
+details summary::before{content:'\25B8  '}
+details[open] summary::before{content:'\25BE  '}
+.bar{height:8px;background:var(--rain);border-radius:4px;min-width:2px}
+.rainrow{display:grid;grid-template-columns:70px 1fr 60px;gap:8px;align-items:center;font-size:13px;padding:2px 0}
+.moons{display:flex;justify-content:space-between;text-align:center;font-size:12px;color:var(--dim)}
+.moons div{flex:1;line-height:1.35}.moons span{display:block;font-size:30px;margin-bottom:2px}.moons b{color:var(--acc);display:block;font-size:11px}
+</style>
+</head>
+<body>
+<div class="tabs" id="tabs"></div>
+<div class="card search" id="search" hidden><h2>Ort hinzufügen</h2><input id="q" type="search" placeholder="Ort suchen, z. B. Hamburg" autocomplete="off"><div id="hits"></div></div>
+<div class="hero"><canvas id="fx"></canvas><p class="sub" id="cond">Lade...</p><p class="temp" id="temp">--</p><div id="windbox" style="display:flex;align-items:center;gap:12px;margin-top:6px"></div><p class="sub" style="font-size:12px">Windstärke in Beaufort: bis 3 schwach, 4 bis 5 mäßig, 6 bis 7 stark, ab 8 Sturm</p></div>
+<button class="link" id="del" hidden>Diesen Ort entfernen</button>
+<div id="warnings"></div>
+<div class="card"><h2>Nächste Stunden</h2><div class="hours" id="hours"></div></div>
+<div class="card"><h2>Nächste Tage</h2><div id="days"></div></div>
+<div class="card"><h2>Mondkalender</h2><div class="moons" id="moons"></div><p class="sub" id="moonText"></p></div>
+<div class="card"><h2>Regenradar</h2><div id="map"></div></div>
+<div class="card"><h2>Tide Haseldorfer Hafen</h2>
+<div class="row"><span>Zeitversatz zu Schulau</span><span><button class="step" id="offm">−</button> <b id="offv"></b> <button class="step" id="offp">+</button></span></div>
+<div id="tide">Lade...</div><div id="tidefc"></div></div>
+<div class="card"><h2>Niederschlag</h2><div class="row"><span>Letzte 24 Stunden</span><b class="big" id="rain24">--</b></div><details><summary>Letzte 3 Tage, Stunde für Stunde</summary><div id="rainHours"></div></details></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const STANDARD=[{name:'Haseldorfer Marsch',lat:53.65,lon:9.63,region:'Pinneberg|Steinburg'},{name:'Elmshorn',lat:53.75,lon:9.65,region:'Pinneberg|Steinburg'}];
+function lade(k,def){try{const v=localStorage.getItem(k);return v===null?def:JSON.parse(v)}catch(e){return def}}
+function speichere(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+let ADDED=lade('orte',[]);if(!Array.isArray(ADDED))ADDED=[];
+let OFF=Number(lade('tideOff',0));if(!isFinite(OFF))OFF=0;
+let ORTE=STANDARD.concat(ADDED);
+let cur=0,map,radarLayer;
+const WMO={0:'Klar',1:'Überwiegend klar',2:'Wolkig',3:'Bedeckt',45:'Nebel',48:'Reifnebel',51:'Leichter Niesel',53:'Niesel',55:'Starker Niesel',61:'Leichter Regen',63:'Regen',65:'Starker Regen',71:'Leichter Schnee',73:'Schnee',75:'Starker Schnee',80:'Schauer',81:'Starke Schauer',82:'Heftige Schauer',95:'Gewitter',96:'Gewitter mit Hagel',99:'Gewitter mit Hagel'};
+
+function renderTabs(){
+  const t=$('tabs');t.innerHTML='';
+  ORTE.forEach((o,i)=>{const b=document.createElement('button');b.textContent=o.name;if(i===cur)b.className='on';
+    b.onclick=()=>{cur=i;$('search').hidden=true;renderTabs();laden()};t.appendChild(b)});
+  const p=document.createElement('button');p.textContent='+';p.setAttribute('aria-label','Ort hinzufügen');
+  p.onclick=()=>{const s=$('search');s.hidden=!s.hidden;if(!s.hidden)$('q').focus()};t.appendChild(p);
+  $('del').hidden=cur<STANDARD.length;
+}
+
+let timer;
+$('q').addEventListener('input',()=>{clearTimeout(timer);const q=$('q').value.trim();
+  if(q.length<2){$('hits').innerHTML='';return}timer=setTimeout(()=>suche(q),350)});
+async function suche(q){
+  const h=$('hits');
+  try{
+    const d=await (await fetch('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(q)+'&count=6&language=de&format=json')).json();
+    h.innerHTML='';
+    (d.results||[]).forEach(r=>{
+      const div=document.createElement('div');div.className='hit';
+      div.textContent=[r.name,r.admin2||r.admin1,r.country].filter(Boolean).join(', ');
+      div.onclick=()=>ortHinzu(r);h.appendChild(div)});
+    if(!h.children.length)h.textContent='Nichts gefunden.';
+  }catch(e){h.textContent='Suche gerade nicht möglich.'}
+}
+function ortHinzu(r){
+  const reg=(r.admin2||r.admin1||r.name).replace(/^(Kreis|Landkreis|Stadtkreis|Stadt)\s+/i,'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  ADDED.push({name:r.name,lat:r.latitude,lon:r.longitude,region:reg});
+  speichere('orte',ADDED);ORTE=STANDARD.concat(ADDED);cur=ORTE.length-1;
+  $('search').hidden=true;$('q').value='';$('hits').innerHTML='';renderTabs();laden();
+}
+$('del').onclick=()=>{if(cur<STANDARD.length)return;ADDED.splice(cur-STANDARD.length,1);
+  speichere('orte',ADDED);ORTE=STANDARD.concat(ADDED);cur=0;renderTabs();laden()};
+
+const BFT=[1,6,12,20,29,39,50,62,75,89,103,118];
+const BFTN=['Windstill','Leiser Zug','Leichte Brise','Schwache Brise','Mäßige Brise','Frische Brise','Starker Wind','Steifer Wind','Stürmischer Wind','Sturm','Schwerer Sturm','Orkanartiger Sturm','Orkan'];
+function bft(kmh){let b=0;while(b<12&&kmh>=BFT[b])b++;return b}
+function windBars(b){
+  const n=Math.ceil(b/2),col=b<=3?'#6ed39a':b<=5?'#ffb703':b<=7?'#ff9a4d':'#ff5a5a';
+  let s='<svg width="38" height="28" viewBox="0 0 38 28">';
+  for(let i=0;i<6;i++){const h=6+i*4;s+=`<rect x="${i*6.4}" y="${28-h}" width="5" height="${h}" rx="1.5" fill="${i<n?col:'#2a3342'}"/>`}
+  return s+'</svg>';
+}
+
+async function wetter(){
+  const o=ORTE[cur];
+  const u=`https://api.open-meteo.com/v1/forecast?latitude=${o.lat}&longitude=${o.lon}&current=temperature_2m,weather_code,wind_speed_10m,wind_gusts_10m&hourly=temperature_2m,precipitation&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=Europe%2FBerlin&forecast_days=3&past_days=3&wind_speed_unit=kmh`;
+  const d=await (await fetch(u)).json();
+  const c=d.current;
+  $('cond').textContent=o.name+': '+(WMO[c.weather_code]||'');
+  $('temp').textContent=Math.round(c.temperature_2m)+'°';
+  const wb=bft(c.wind_speed_10m),gb=bft(c.wind_gusts_10m);
+  $('windbox').innerHTML=windBars(wb)+`<div><div>${Math.round(c.wind_speed_10m)} km/h, ${wb} Bft, ${BFTN[wb]}</div><div class="sub">Böen ${Math.round(c.wind_gusts_10m)} km/h (${gb} Bft)</div></div>`;
+  animation(c.weather_code);
+  const nowMs=Date.now();
+  const idx=d.hourly.time.map((t,i)=>i).filter(i=>new Date(d.hourly.time[i]).getTime()<=nowMs);
+  const nowI=idx[idx.length-1];
+  let h='';
+  for(let i=nowI;i<nowI+12;i++){h+=`<div>${new Date(d.hourly.time[i]).getHours()} Uhr<br>${Math.round(d.hourly.temperature_2m[i])}°<br>${d.hourly.precipitation[i]} mm</div>`}
+  $('hours').innerHTML=h;
+  const tage=['So','Mo','Di','Mi','Do','Fr','Sa'];let dd='';
+  d.daily.time.forEach((t,i)=>{if(new Date(t)<new Date(new Date().toDateString()))return;dd+=`<div class="row"><span>${tage[new Date(t).getDay()]}</span><span>${WMO[d.daily.weather_code[i]]||''}</span><span>${Math.round(d.daily.temperature_2m_min[i])}° / ${Math.round(d.daily.temperature_2m_max[i])}°</span><span>${d.daily.precipitation_sum[i]} mm</span></div>`});
+  $('days').innerHTML=dd;
+  let s24=0;for(let i=nowI-23;i<=nowI;i++)s24+=d.hourly.precipitation[i]||0;
+  $('rain24').textContent=s24.toFixed(1)+' mm';
+  let rh='';const maxv=Math.max(1,...d.hourly.precipitation.slice(nowI-71,nowI+1));
+  for(let i=nowI;i>nowI-72;i--){const v=d.hourly.precipitation[i]||0;const t=new Date(d.hourly.time[i]);
+    rh+=`<div class="rainrow"><span>${tage[t.getDay()]} ${t.getHours()} Uhr</span><div class="bar" style="width:${v/maxv*100}%"></div><span>${v.toFixed(1)} mm</span></div>`}
+  $('rainHours').innerHTML=rh;
+  if(map)map.setView([o.lat,o.lon],7);
+}
+
+async function radar(){
+  const o=ORTE[cur];
+  if(!map){map=L.map('map',{zoomControl:false,maxZoom:9}).setView([o.lat,o.lon],7);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{attribution:'© OSM © CARTO'}).addTo(map);}
+  const r=await (await fetch('https://api.rainviewer.com/public/weather-maps.json')).json();
+  const last=r.radar.past[r.radar.past.length-1];
+  if(radarLayer)map.removeLayer(radarLayer);
+  radarLayer=L.tileLayer(`${r.host}${last.path}/256/{z}/{x}/{y}/2/1_1.png`,{opacity:.7,maxNativeZoom:7,maxZoom:9,attribution:'Radar: <a href="https://www.rainviewer.com">RainViewer</a>'}).addTo(map);
+}
+
+async function warnungen(){
+  try{
+    const re=new RegExp(ORTE[cur].region,'i');
+    const t=await (await fetch('https://www.dwd.de/DWD/warnungen/warnapp/json/warnings.json')).text();
+    const d=JSON.parse(t.replace(/^warnWetter\.loadWarnings\(/,'').replace(/\);?$/,''));
+    let out='';
+    Object.values(d.warnings).forEach(arr=>arr.forEach(w=>{
+      if(re.test(w.regionName||'')){out+=`<div class="card warn"><b>${w.event}</b><br>${w.headline||''}<br><span class="sub">${w.description||''}</span></div>`}
+    }));
+    $('warnings').innerHTML=out;
+  }catch(e){$('warnings').innerHTML=''}
+}
+
+/*TIDEFIT*/
+const SPEEDS={M2:28.984104,S2:30.0,N2:28.43973,K1:15.041069,O1:13.943036,M4:57.968208,MS4:58.984104,MN4:57.423834,M6:86.952313};
+const KEYS=Object.keys(SPEEDS);
+function basis(t){
+  const r=[1,t/100];
+  KEYS.forEach(k=>{const a=SPEEDS[k]*Math.PI/180*t;r.push(Math.cos(a),Math.sin(a))});
+  return r;
+}
+function solveLin(A,b){
+  const n=b.length;
+  for(let i=0;i<n;i++){
+    let p=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[p][i]))p=r;
+    [A[i],A[p]]=[A[p],A[i]];[b[i],b[p]]=[b[p],b[i]];
+    for(let r=i+1;r<n;r++){const f=A[r][i]/A[i][i];for(let c=i;c<n;c++)A[r][c]-=f*A[i][c];b[r]-=f*b[i]}
+  }
+  const x=new Array(n).fill(0);
+  for(let i=n-1;i>=0;i--){let s=b[i];for(let c=i+1;c<n;c++)s-=A[i][c]*x[c];x[i]=s/A[i][i]}
+  return x;
+}
+function fitHarm(pts){
+  const n=2+KEYS.length*2;
+  const A=Array.from({length:n},()=>new Array(n).fill(0)),b=new Array(n).fill(0);
+  pts.forEach(p=>{const r=basis(p.t);for(let i=0;i<n;i++){b[i]+=r[i]*p.v;for(let j=0;j<n;j++)A[i][j]+=r[i]*r[j]}});
+  for(let i=2;i<n;i++)A[i][i]+=20;
+  const coef=solveLin(A,b);
+  let s=0;pts.forEach(p=>{const r=basis(p.t);let m=0;for(let i=0;i<n;i++)m+=coef[i]*r[i];s+=(p.v-m)*(p.v-m)});
+  return {coef,rms:Math.sqrt(s/pts.length)};
+}
+function evalHarm(coef,t,tEnd){
+  const r=basis(t);
+  let m=coef[0]+coef[1]*tEnd/100;
+  for(let i=2;i<coef.length;i++)m+=coef[i]*r[i];
+  return m;
+}
+function extrema(F,fromMs,spanMs){
+  const step=5*60000,n=Math.floor(spanMs/step),v=[];
+  for(let i=-1;i<=n+1;i++)v.push(evalHarm(F.coef,(fromMs+i*step-F.t0)/3.6e6,F.tEnd));
+  const cand=[];
+  for(let i=1;i<v.length-1;i++){
+    const a=v[i-1],b=v[i],c=v[i+1];
+    const mx=b>a&&b>=c,mn=b<a&&b<=c;
+    if(mx||mn){const den=a-2*b+c,d=den!==0?0.5*(a-c)/den:0;cand.push({ms:fromMs+(i-1+d)*step,v:b-0.25*(a-c)*d,hw:mx})}
+  }
+  const out=[];
+  cand.forEach(c=>{
+    const l=out[out.length-1];
+    if(!l){out.push(c);return}
+    if(c.hw===l.hw){if(c.hw?c.v>l.v:c.v<l.v)out[out.length-1]=c}
+    else if(Math.abs(c.v-l.v)>=20)out.push(c);
+  });
+  return out;
+}
+/*END*/
+
+let FIT=null,SELDAY=0;
+async function holeFit(){
+  if(!FIT)FIT=lade('tideFit',null);
+  if(FIT&&FIT.coef&&FIT.coef.length===2+KEYS.length*2&&Date.now()-FIT.saved<12*3600000)return FIT;
+  const raw=await (await fetch('https://www.pegelonline.wsv.de/webservices/rest-api/v2/stations/SCHULAU/W/measurements.json?start=P30D')).json();
+  const pts=[];let lastMs=0,t0=null;
+  raw.forEach(p=>{if(p.value==null)return;const ms=new Date(p.timestamp).getTime();if(t0===null)t0=ms;
+    if(ms-lastMs>=14*60000){pts.push({t:(ms-t0)/3.6e6,v:p.value});lastMs=ms}});
+  if(pts.length<1500)throw new Error('zu wenig Daten');
+  const f=fitHarm(pts);
+  FIT={t0,coef:f.coef,rms:f.rms,tEnd:pts[pts.length-1].t,saved:Date.now()};
+  speichere('tideFit',FIT);
+  return FIT;
+}
+async function prognose(){
+  const box=$('tidefc');
+  try{
+    const F=await holeFit();
+    const sh=OFF*60000,nowMs=Date.now();
+    const d0=new Date();d0.setHours(0,0,0,0);
+    const ev=extrema(F,d0.getTime()-3*3600000,8*24*3600000);
+    const tf=t=>new Date(t).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
+    const nh=ev.find(e=>e.hw&&e.ms+sh>nowMs),nn=ev.find(e=>!e.hw&&e.ms+sh>nowMs);
+    if($('nextrows')&&nh&&nn)$('nextrows').innerHTML=`<div class="row"><span>Nächstes Hochwasser</span><b>${tf(nh.ms+sh)} Uhr, ${Math.round(nh.v)} cm</b></div><div class="row"><span>Nächstes Niedrigwasser</span><b>${tf(nn.ms+sh)} Uhr, ${Math.round(nn.v)} cm</b></div>`;
+    const tage=['So','Mo','Di','Mi','Do','Fr','Sa'];
+    let opts='';
+    for(let d=0;d<7;d++){const dt=new Date();dt.setDate(dt.getDate()+d);
+      const lab=d==0?'Heute':d==1?'Morgen':tage[dt.getDay()]+' '+String(dt.getDate()).padStart(2,'0')+'.'+String(dt.getMonth()+1).padStart(2,'0')+'.';
+      opts+=`<option value="${d}"${d==SELDAY?' selected':''}>${lab}</option>`}
+    box.innerHTML=`<h2 style="margin-top:14px">Vorschau</h2><select id="tday">${opts}</select><div id="tdayrows"></div><p class="sub">Eigene Berechnung aus den Messwerten der letzten 30 Tage (Abweichung zum Messwert im Schnitt ca. ${Math.round(F.rms)} cm), ohne Wind und Sturmflut. Keine amtliche Vorhersage, die Zeiten können einige Minuten abweichen.</p>`;
+    const zeige=()=>{
+      const dt=new Date();dt.setDate(dt.getDate()+SELDAY);const key=dt.toDateString();
+      const rows=ev.filter(e=>new Date(e.ms+sh).toDateString()===key).map(e=>`<div class="row"><span>${e.hw?'▲ Hochwasser':'▼ Niedrigwasser'}</span><b>${tf(e.ms+sh)} Uhr, ${Math.round(e.v)} cm</b></div>`).join('');
+      $('tdayrows').innerHTML=rows||'<p class="sub">Keine Daten.</p>';
+    };
+    $('tday').onchange=e=>{SELDAY=Number(e.target.value);zeige()};
+    zeige();
+  }catch(e){box.innerHTML=''}
+}
+
+function updOff(){$('offv').textContent=(OFF>0?'+':OFF<0?'−':'')+Math.abs(OFF)+' min'}
+function stepOff(d){OFF+=d;speichere('tideOff',OFF);updOff();tide().then(prognose)}
+$('offm').onclick=()=>stepOff(-5);$('offp').onclick=()=>stepOff(5);
+
+async function tide(){
+  try{
+    const url='https://www.pegelonline.wsv.de/webservices/rest-api/v2/stations/SCHULAU/W/measurements.json?start=P3D';
+    const raw=await (await fetch(url)).json();
+    const m=[];let lastT=0;
+    raw.forEach(p=>{const t=new Date(p.timestamp).getTime();if(t-lastT>=14*60000){m.push({t,v:p.value});lastT=t}});
+    const cur=raw[raw.length-1],curV=cur.value,curT=new Date(cur.timestamp).getTime();
+    const sh=OFF*60000;
+    const W=4,hw=[],nw=[];
+    for(let i=W;i<m.length-W;i++){
+      let mx=true,mn=true;
+      for(let j=i-W;j<=i+W;j++){if(m[j].v>m[i].v)mx=false;if(m[j].v<m[i].v)mn=false}
+      if(mx&&(!hw.length||m[i].t-hw[hw.length-1].t>4*3600000))hw.push(m[i]);
+      if(mn&&(!nw.length||m[i].t-nw[nw.length-1].t>4*3600000))nw.push(m[i]);
+    }
+    const avg=a=>a.reduce((x,y)=>x+y.v,0)/a.length;
+    const tf=t=>new Date(t).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
+    const dif=(v,a)=>{const d=Math.round(v-a);return (d>=0?'+':'')+d+' cm zum Schnitt'};
+    const earlier=m.reduce((b,p)=>Math.abs(p.t-(curT-45*60000))<Math.abs(b.t-(curT-45*60000))?p:b,m[0]);
+    const trend=curV-earlier.v;
+    let out=`<div class="row"><span>Aktueller Wasserstand</span><b>${curV} cm</b></div><div class="row"><span>Tendenz</span><b>${trend>0?'steigend':'fallend'}</b></div>`;
+    if(hw.length&&nw.length){
+      const aH=avg(hw),aN=avg(nw),pos=(curV-aN)/(aH-aN);
+      const lvl=pos<.15?'sehr niedrig':pos<.4?'niedrig':pos<.7?'mittel':pos<.9?'hoch':'sehr hoch';
+      const lh=hw[hw.length-1],ln=nw[nw.length-1],P=12*3600000+25*60000;
+      const nxt=t=>{while(t+sh<Date.now())t+=P;return t+sh};
+      out+=`<div class="row"><span>Einordnung</span><b>${lvl}</b></div>`;
+      out+=`<div class="row"><span>Letztes Hochwasser</span><span>${tf(lh.t+sh)} Uhr, ${lh.v} cm<br><small class="sub">${dif(lh.v,aH)}</small></span></div>`;
+      out+=`<div class="row"><span>Letztes Niedrigwasser</span><span>${tf(ln.t+sh)} Uhr, ${ln.v} cm<br><small class="sub">${dif(ln.v,aN)}</small></span></div>`;
+      out+=`<div id="nextrows"><div class="row"><span>Nächstes Hochwasser</span><b>ca. ${tf(nxt(lh.t))} Uhr</b></div><div class="row"><span>Nächstes Niedrigwasser</span><b>ca. ${tf(nxt(ln.t))} Uhr</b></div></div>`;
+      out+=`<p class="sub">Schnitt der letzten 3 Tage: Hochwasser ${Math.round(aH)} cm, Niedrigwasser ${Math.round(aN)} cm.</p>`;
+    }
+    out+=`<p class="sub">Messwerte vom Pegel Schulau, Stand ${tf(curT)} Uhr, in cm über Pegelnull (nicht die Wassertiefe). Haseldorf liegt näher an der See, das Hochwasser kommt dort vermutlich einige Minuten früher. Stelle den Versatz mit − und + ein, bis es zu deinen Beobachtungen passt. Die Höhen gelten für Schulau.</p>`;
+    $('tide').innerHTML=out;
+  }catch(e){$('tide').textContent='Tide gerade nicht verfügbar.'}
+}
+
+function mond(){
+  const syn=29.530588853,ref=Date.UTC(2000,0,6,18,14);
+  const icons=['🌑','🌒','🌓','🌔','🌕','🌖','🌗','🌘'];
+  const names=['Neumond','Zunehmende Sichel','Erstes Viertel','Zunehmender Mond','Vollmond','Abnehmender Mond','Letztes Viertel','Abnehmende Sichel'];
+  const tage=['So','Mo','Di','Mi','Do','Fr','Sa'];
+  const days=[];
+  for(let k=0;k<7;k++){
+    const dt=new Date();dt.setDate(dt.getDate()+k);dt.setHours(12,0,0,0);
+    days.push({age:(((dt.getTime()-ref)/86400000)%syn+syn)%syn,lab:k==0?'Heute':tage[dt.getDay()]});
+  }
+  const marks={};
+  [[0,'Neumond'],[syn/4,'Halbmond'],[syn/2,'Vollmond'],[3*syn/4,'Halbmond'],[syn,'Neumond']].forEach(([e,n])=>{
+    let best=-1,bd=9;days.forEach((d,i)=>{const dd=Math.abs(d.age-e);if(dd<bd){bd=dd;best=i}});
+    if(bd<1&&!marks[best])marks[best]=n;
+  });
+  let html='',heute='';
+  days.forEach((d,i)=>{
+    const p=d.age/syn,pct=Math.round((1-Math.cos(2*Math.PI*p))/2*100);
+    html+=`<div><span>${icons[Math.round(p*8)%8]}</span>${d.lab}<br>${pct} %${marks[i]?'<b>'+marks[i]+'</b>':''}</div>`;
+    if(i==0)heute=`${names[Math.round(p*8)%8]}, ${pct} % beleuchtet`;
+  });
+  $('moons').innerHTML=html;$('moonText').textContent=heute+'. Mondstand ist berechnet, Abweichung bis ca. 1 Tag möglich.';
+}
+
+function animation(code){
+  const cv=$('fx'),x=cv.getContext('2d');cv.width=cv.offsetWidth;cv.height=cv.offsetHeight;
+  cancelAnimationFrame(window.raf);
+  const regen=[51,53,55,61,63,65,80,81,82,95,96,99].includes(code),schnee=[71,73,75].includes(code),wolke=code>=2;
+  const p=Array.from({length:regen?70:schnee?50:0},()=>({x:Math.random()*cv.width,y:Math.random()*cv.height,s:2+Math.random()*4}));
+  let t=0;
+  (function loop(){
+    x.clearRect(0,0,cv.width,cv.height);t+=.01;
+    if(code<=1){x.fillStyle='rgba(255,210,90,.25)';x.beginPath();x.arc(cv.width-50,45,28+Math.sin(t*2)*3,0,7);x.fill()}
+    if(wolke){x.fillStyle='rgba(180,195,215,.12)';for(let i=0;i<3;i++){x.beginPath();x.ellipse(((t*20+i*140)%(cv.width+160))-80,40+i*28,70,20,0,0,7);x.fill()}}
+    p.forEach(q=>{if(regen){x.strokeStyle='rgba(120,170,255,.6)';x.beginPath();x.moveTo(q.x,q.y);x.lineTo(q.x-2,q.y+10);x.stroke();q.y+=q.s*2.5}else{x.fillStyle='rgba(255,255,255,.8)';x.beginPath();x.arc(q.x,q.y,2,0,7);x.fill();q.y+=q.s*.5}
+      if(q.y>cv.height){q.y=-10;q.x=Math.random()*cv.width}});
+    window.raf=requestAnimationFrame(loop);
+  })();
+}
+
+function laden(){wetter();radar();warnungen();tide().then(prognose);mond()}
+renderTabs();updOff();laden();setInterval(laden,600000);
+</script>
+</body>
+</html>
